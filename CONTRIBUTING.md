@@ -171,7 +171,7 @@ Use a new revision when you:
 - Change controls, actions or view fields that saved traces and tests use.
 - Change the correct answer or grading: `cause`, `target`, `reference.js`, or a candidate's code, verdict or reason. Otherwise old credit can remain.
 
-A new revision starts with fresh progress. The older JavaScript draft can be restored in the Developer role with **Recover older draft**, if it differs from the new `original.js`.If `original.js` changed, this can be the old starting code, even if the learner never edited it.   Traces, hints, tests, reviews and earned credit are not carried over.
+A new revision starts with fresh progress. The older JavaScript draft can be restored in the Developer role with **Recover older draft**, if it differs from the new `original.js`. If `original.js` changed, this can be the old starting code, even if the learner never edited it.   Traces, hints, tests, reviews and earned credit are not carried over.
 
 Without a new revision, saved IDs or actions that no longer exist can reset all progress for that lab, including the draft.
 
