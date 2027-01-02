@@ -1,20 +1,44 @@
-import { useLayoutEffect, useSyncExternalStore } from "react";
+import { Guide, Header, Hero } from "./Home";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   ArrowRight,
   ArrowUpRight,
+  Bookmark,
   Check,
   Search,
   CodeXml,
   ListChecks,
   GitPullRequest,
-  FlaskConical,
 } from "lucide-react";
-import { catalog, type Lab } from "../content";
-import { load, roles, type Role, type Progress } from "../session";
+import { actionLabel, catalog, type Lab } from "../content";
+import {
+  libraryOrders,
+  orderLabels,
+  orderLabs,
+  type LibraryOrder,
+} from "./libraryOrder";
+import {
+  load,
+  onWrite,
+  roles,
+  useSavedProgress,
+  type Role,
+  type Progress,
+} from "../session";
+import { toggleBookmark, useBookmarks } from "../session/bookmarks";
 import { expectation } from "../grading/roles";
 import { Art } from "./Art";
-import { actionLabel } from "./Simulation";
+import { Backup } from "./Backup";
+import { ExportTest } from "./ExportTest";
 import { Workbench } from "./Workbench";
+import { resultCountText } from "./resultCount";
 import s from "./App.module.css";
 
 const repo = "https://github.com/d1vyom/BreakLab";
@@ -97,104 +121,352 @@ function Credits({ lab }: { lab: Lab }) {
     </section>
   );
 }
-function Library() {
-  const entries = labs.map((lab) => ({ lab, p: load(lab) }));
-  const recent = [...entries].sort((a, b) => b.p.visited - a.p.visited);
-  const first = recent.find((e) => next(e.p)) ?? recent[0];
+function recentLab() {
+  const entries = labs
+    .map((lab) => ({ lab, p: load(lab) }))
+    .sort((a, b) => b.p.visited - a.p.visited);
+  return entries.find((e) => next(e.p)) ?? entries[0];
+}
+
+const difficulties = ["All", ...new Set(labs.map((l) => l.difficulty))];
+const completions = ["All", "Not started", "In progress", "Completed"];
+function completion(lab: Lab) {
+  const p = load(lab);
+  const earned = roles.filter((role) => p.earned[role]).length;
+  return earned === 0
+    ? "Not started"
+    : earned === roles.length
+      ? "Completed"
+      : "In progress";
+}
+// Filters stay on the history entry so Back restores them; new visits show all.
+function savedFilters() {
+  const { difficulty, search, completion, order, bookmarks } =
+    history.state ?? {};
+  return {
+    difficulty: difficulties.includes(difficulty) ? difficulty : "All",
+    search: typeof search === "string" ? search : "",
+    completion: completions.includes(completion) ? completion : "All",
+    order: libraryOrders.includes(order)
+      ? (order as LibraryOrder)
+      : "recommended",
+    bookmarks: bookmarks === true,
+  };
+}
+
+function Library({ directory = false }: { directory?: boolean }) {
+  useSavedProgress(labs);
+  const saved = directory ? savedFilters() : undefined;
+  const [difficulty, setDifficulty] = useState(saved?.difficulty ?? "All");
+  const [search, setSearch] = useState(saved?.search ?? "");
+  const [completionFilter, setCompletionFilter] = useState(
+    saved?.completion ?? "All",
+  );
+  const [order, setOrder] = useState<LibraryOrder>(
+    saved?.order ?? "recommended",
+  );
+  const [bookmarksOnly, setBookmarksOnly] = useState(saved?.bookmarks ?? false);
+  const bookmarks = useBookmarks();
+  const pendingSave = useRef<{
+    difficulty: string;
+    search: string;
+    completion: string;
+    order: LibraryOrder;
+    bookmarks: boolean;
+  } | null>(null);
+  const flushSave = () => {
+    if (!directory || !pendingSave.current) return;
+    history.replaceState(pendingSave.current, "");
+    pendingSave.current = null;
+  };
+  const saveFilters = (
+    nextDifficulty: string,
+    nextSearch: string,
+    nextCompletion: string,
+    nextOrder: LibraryOrder = order,
+    nextBookmarks: boolean = bookmarksOnly,
+  ) => {
+    if (!directory) return;
+    pendingSave.current = {
+      difficulty: nextDifficulty,
+      search: nextSearch,
+      completion: nextCompletion,
+      order: nextOrder,
+      bookmarks: nextBookmarks,
+    };
+    queueMicrotask(flushSave);
+  };
+  useEffect(() => {
+    if (!directory) return;
+    const follow = ({ target }: MouseEvent) => {
+      if (target instanceof Element && target.closest("a")) flushSave();
+    };
+    window.addEventListener("click", follow, true);
+    window.addEventListener("beforeunload", flushSave);
+    return () => {
+      flushSave();
+      window.removeEventListener("click", follow, true);
+      window.removeEventListener("beforeunload", flushSave);
+    };
+  }, [directory]);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const watchCard = useCallback((card: HTMLElement | null) => {
+    if (!card) return;
+    // Ref cleanup runs before a removed card loses its focused link.
+    return () => {
+      if (card.contains(document.activeElement)) searchRef.current?.focus();
+    };
+  }, []);
+  const first = recentLab().lab;
+  const filtered = [first, ...labs.filter((l) => l !== first)].filter(
+    (l) =>
+      (difficulty === "All" || difficulty === l.difficulty) &&
+      (completionFilter === "All" || completionFilter === completion(l)) &&
+      [l.title, l.concept, l.author.name, l.report].some((v) =>
+        v.toLowerCase().includes(search.trim().toLowerCase()),
+      ) &&
+      (!directory || !bookmarksOnly || bookmarks.includes(l.id)),
+  );
+  const resetFilters = () => {
+    setSearch("");
+    setDifficulty("All");
+    setCompletionFilter("All");
+    setBookmarksOnly(false);
+    saveFilters("All", "", "All", order, false);
+    searchRef.current?.focus();
+  };
+  const hasActiveFilters =
+    search.trim() !== "" ||
+    difficulty !== "All" ||
+    completionFilter !== "All" ||
+    bookmarksOnly;
+
+  // The catalog order is the default; the title order sorts the filtered list.
+  const ordered = orderLabs(filtered, order);
+  const resultSummary = resultCountText(filtered.length);
+  // The progress totals describe the catalog, independently of the visible cards.
+  const catalogCompletions = directory ? labs.map(completion) : [];
+  const completed = catalogCompletions.filter(
+    (state) => state === "Completed",
+  ).length;
+  const inProgress = catalogCompletions.filter(
+    (state) => state === "In progress",
+  ).length;
+  const CardHeading = directory ? "h2" : "h3";
   return (
-    <>
-      <div className={s.intro}>
-        <h1>Debugging labs</h1>
-        <p>
-          One bug, four roles. Reproduce it, write a test, fix the code and
-          review a patch.
-        </p>
+    <section
+      className={directory ? s.directory : s.gallery}
+      aria-label="Lab library"
+    >
+      <div className={s.catalogHead} data-reveal={!directory || undefined}>
+        {directory ? (
+          <h1>Debugging labs</h1>
+        ) : (
+          <>
+            <h2>
+              Choose your next <em>lab.</em>
+            </h2>
+            <a href="#/labs">
+              Explore all labs <ArrowRight />
+            </a>
+          </>
+        )}
       </div>
-      {[first, ...entries.filter((e) => e !== first)].map(({ lab, p }, i) => {
-        const featured = i === 0;
-        const target = !next(p)
-          ? "debrief"
-          : p.visited
-            ? p.lastRole
-            : "detective";
-        return (
-          <article className={featured ? s.feature : s.row} key={lab.id}>
-            <div className={s.art}>
-              <Art kind={lab.view.kind} />
-            </div>
-            <div className={s.summary}>
+      {directory && (
+        <section className={s.catalogProgress} aria-label="Catalog progress">
+          <span>All labs</span>
+          <span>
+            <strong>{completed}</strong> completed
+          </span>
+          <span>
+            <strong>{inProgress}</strong> in progress
+          </span>
+        </section>
+      )}
+      <div className={s.filters}>
+        {difficulties.map((d) => (
+          <button
+            key={d}
+            aria-pressed={d === difficulty}
+            onClick={() => {
+              setDifficulty(d);
+              saveFilters(d, search, completionFilter);
+            }}
+          >
+            {d}
+          </button>
+        ))}
+        {directory && (
+          <button
+            aria-pressed={bookmarksOnly}
+            onClick={() => {
+              setBookmarksOnly(!bookmarksOnly);
+              saveFilters(
+                difficulty,
+                search,
+                completionFilter,
+                order,
+                !bookmarksOnly,
+              );
+            }}
+          >
+            <Bookmark aria-hidden="true" />
+            Bookmarks
+          </button>
+        )}
+        {directory && (
+          <label>
+            Completion{" "}
+            <select
+              value={completionFilter}
+              onChange={(e) => setCompletionFilter(e.target.value)}
+              aria-describedby="completion-help"
+            >
+              {completions.map((value) => (
+                <option key={value}>{value}</option>
+              ))}
+            </select>
+          </label>
+        )}
+        {directory && (
+          <label>
+            Order{" "}
+            <select
+              value={order}
+              onChange={(e) => {
+                const next = e.target.value as LibraryOrder;
+                setOrder(next);
+                saveFilters(difficulty, search, completionFilter, next);
+              }}
+            >
+              {libraryOrders.map((value) => (
+                <option key={value} value={value}>
+                  {orderLabels[value]}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {directory && (
+          <input
+            ref={searchRef}
+            type="search"
+            placeholder="Search labs, topics or authors"
+            aria-label="Search labs"
+            aria-describedby="lab-search-help"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              saveFilters(difficulty, e.target.value, completionFilter);
+            }}
+          />
+        )}
+      </div>
+      {directory && (
+        <p id="completion-help">
+          Not started: no earned roles, including visited labs. In progress: 1–3
+          roles. Completed: all 4 roles.
+        </p>
+      )}
+      {directory && <p id="lab-search-help">Search by lab, topic or author.</p>}
+      {directory ? (
+        <div role="status" aria-live="polite" className={s.resultStatus}>
+          {resultSummary}
+          {hasActiveFilters && (
+            <>
+              {" "}
+              <button onClick={resetFilters}>Reset filters</button>
+            </>
+          )}
+        </div>
+      ) : (
+        !filtered.length && (
+          <div role="status">
+            No labs match these filters.{" "}
+            <button onClick={resetFilters}>Reset filters</button>
+          </div>
+        )
+      )}
+      <div className={s.cards}>
+        {ordered.map((lab) => {
+          const p = load(lab);
+          const target = !next(p)
+            ? "debrief"
+            : p.visited
+              ? p.lastRole
+              : "detective";
+          const verb =
+            target === "debrief"
+              ? lab === first
+                ? "View debrief"
+                : "Debrief"
+              : p.visited
+                ? "Resume"
+                : "Open lab";
+          return (
+            <article
+              className={s.card}
+              key={lab.id}
+              ref={directory ? watchCard : undefined}
+            >
+              <div className={s.art}>
+                <Art kind={lab.view.kind} />
+              </div>
               <div className={s.meta}>
-                <b>Lab {number(lab)}</b>
                 {lab.concept}
                 <span>{lab.difficulty}</span>
               </div>
-              <h2>
-                <a href={link(lab, target)}>
-                  {featured ? lab.report : lab.title}
-                </a>
-              </h2>
+              <CardHeading>
+                <a href={link(lab, target)}>{lab.title}</a>
+              </CardHeading>
               <div className={s.byline}>
-                {featured && <>{lab.title} </>}
                 <Author lab={lab} />
               </div>
-              {featured && (
-                <div className={s.actions}>
-                  <a
-                    className={s.primary}
-                    href={link(lab, target)}
-                    aria-label={
-                      target === "debrief"
-                        ? "View debrief: " + lab.title
-                        : (p.visited ? "Resume " : "Start investigating: ") +
-                          title(target) +
-                          ": " +
-                          lab.title
-                    }
-                  >
-                    {target === "debrief"
-                      ? "View debrief"
-                      : p.visited
-                        ? "Resume " + title(target)
-                        : "Start investigating"}
-                    <ArrowRight />
-                  </a>
-                  <Count p={p} />
-                </div>
-              )}
-            </div>
-            {!featured && (
-              <div className={s.edge}>
+              <p>{lab.report}</p>
+              <div className={s.cardAction}>
                 <Count p={p} />
+                {directory && (
+                  <button
+                    className={s.bookmark}
+                    aria-pressed={bookmarks.includes(lab.id)}
+                    aria-label={"Bookmark: " + lab.title}
+                    onClick={() => toggleBookmark(lab.id)}
+                  >
+                    <Bookmark
+                      aria-hidden="true"
+                      fill={
+                        bookmarks.includes(lab.id) ? "currentColor" : "none"
+                      }
+                    />
+                  </button>
+                )}
                 <a
                   href={link(lab, target)}
                   aria-label={
                     target === "debrief"
-                      ? "Debrief: " + lab.title
+                      ? verb + ": " + lab.title
                       : (p.visited ? "Resume " : "Open lab: ") +
                         title(target) +
                         ": " +
                         lab.title
                   }
                 >
-                  {target === "debrief"
-                    ? "Debrief"
-                    : p.visited
-                      ? "Resume"
-                      : "Open lab"}
+                  {verb}
                   <ArrowRight />
                 </a>
               </div>
-            )}
-            <Tabs lab={lab} p={p} />
-          </article>
-        );
-      })}
-    </>
+              <Tabs lab={lab} p={p} />
+            </article>
+          );
+        })}
+      </div>
+      {directory && <Backup labs={labs} />}
+    </section>
   );
 }
 export function Diff({ lab, source }: { lab: Lab; source: string }) {
-  const old = lab.original.trimEnd().split("\n"),
-    updated = source.trimEnd().split("\n");
+  const old = lab.original.trimEnd().split(/\r?\n/),
+    updated = source.trimEnd().split(/\r?\n/);
   while (old.length && old[0] === updated[0]) {
     old.shift();
     updated.shift();
@@ -217,6 +489,7 @@ export function Diff({ lab, source }: { lab: Lab; source: string }) {
   );
 }
 function Debrief({ lab }: { lab: Lab }) {
+  useSavedProgress(labs);
   const p = load(lab),
     remaining = next(p),
     other = labs.find((l) => l !== lab && next(load(l))),
@@ -261,11 +534,14 @@ function Debrief({ lab }: { lab: Lab }) {
                 <code>
                   {field?.format === "rupees" && expected !== undefined
                     ? "₹" + String(expected)
-                    : field?.format === "first" && expected === ""
+                    : field?.format === "text" && expected === ""
+                      ? "Empty"
+                      : field?.format === "first" && expected === ""
                       ? "No results"
                       : String(expected ?? "")}
                 </code>
               </p>
+              <ExportTest key={lab.id} lab={lab} accepted={accepted} />
             </>
           )}
           <Diff lab={lab} source={lab.reference} />
@@ -286,8 +562,12 @@ function Debrief({ lab }: { lab: Lab }) {
               <a href="#/contribute">Contribute</a>
             )}
             <a href="#/">Library</a>
-            <a href={link(lab, "detective")}>Replay</a>
+            <a href={link(lab, "detective")}>Return to Detective</a>
           </div>
+          <p>
+            Detective keeps your saved evidence. Choose Restart simulation there
+            to start a new trace.
+          </p>
         </>
       )}
       <Tabs lab={lab} p={p} />
@@ -295,6 +575,13 @@ function Debrief({ lab }: { lab: Lab }) {
   );
 }
 function Contribute() {
+  const people = new Map<string, { url: string; name: string }>();
+  for (const lab of labs) {
+    for (const person of [lab.author, ...(lab.credits ?? [])]) {
+      const key = person.url.toLowerCase();
+      if (!people.has(key)) people.set(key, person);
+    }
+  }
   return (
     <article className={s.paper}>
       <span className={s.meta}>Open source</span>
@@ -309,6 +596,16 @@ function Contribute() {
         </a>
         <a href={repo + "/issues"}>Browse issues</a>
       </div>
+      <h2>Join an existing issue</h2>
+      <p>
+        Explore <a href={repo + "/labels/SWoC27"}>SWoC27</a> or{" "}
+        <a href={repo + "/labels/woc-2027"}>woc-2027</a>. Post{" "}
+        <code>/assign</code> on its own on an unassigned issue labeled{" "}
+        <a href={repo + "/labels/self-assign"}>self-assign</a>. Wait for
+        confirmation before starting. You can hold five open issues across both
+        programs. Open a linked pull request within three days to keep a new
+        claim, or post <code>/unassign</code> to free a slot.
+      </p>
       <h2>Inside a lab folder</h2>
       <p>
         Copy the{" "}
@@ -328,12 +625,33 @@ function Contribute() {
       <a href={repo + "/blob/main/CONTRIBUTING.md"}>
         Read the author guide <ArrowUpRight />
       </a>
+      <h2>Lab authors and contributors</h2>
+      <div className={s.people}>
+        {Array.from(people.values(), ({ url, name }) => (
+          <a key={url} href={url}>
+            {name}
+            <ArrowUpRight />
+          </a>
+        ))}
+      </div>
     </article>
   );
 }
 // The page and its title both come from the hash, so they cannot disagree.
 function resolve(hash: string) {
-  if (hash === "#/") return { heading: "Debugging labs", page: <Library /> };
+  if (hash === "#/labs")
+    return { heading: "Debugging labs", page: <Library directory /> };
+  if (["#/", "#/how", "#/faq"].includes(hash))
+    return {
+      heading: "Debugging labs",
+      page: (
+        <>
+          <Hero />
+          <Library />
+          <Guide />
+        </>
+      ),
+    };
   if (hash === "#/contribute")
     return { heading: "Contribute a lab", page: <Contribute /> };
   const match = /^#\/lab\/([^/]+)\/([^/]+)$/.exec(hash);
@@ -359,6 +677,17 @@ function resolve(hash: string) {
     ),
   };
 }
+// Which header section a route belongs to. Only valid lab routes count as
+// Labs, so an unavailable lab or role marks nothing current.
+function currentSection(hash: string) {
+  if (["#/", "#/labs", "#/how", "#/contribute", "#/faq"].includes(hash))
+    return hash;
+  const match = /^#\/lab\/([^/]+)\/([^/]+)$/.exec(hash);
+  const lab = catalog.find((l) => l.id === match?.[1]);
+  if (lab && (roles.some((r) => r === match?.[2]) || match?.[2] === "debrief"))
+    return "#/labs";
+  return undefined;
+}
 const currentHash = () => {
   const hash = location.hash || "#/";
   return hash.length > 2 && hash.endsWith("/") ? hash.slice(0, -1) : hash;
@@ -367,45 +696,87 @@ function onHashChange(change: () => void) {
   window.addEventListener("hashchange", change);
   return () => window.removeEventListener("hashchange", change);
 }
+function focusDestination(hash: string, animate: boolean) {
+  const section =
+    hash === "#/how" || hash === "#/faq"
+      ? document.getElementById(hash.slice(2))
+      : null;
+  const heading = section ?? document.querySelector("h1");
+  if (heading) {
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+  }
+  const smooth =
+    animate &&
+    window.matchMedia("(prefers-reduced-motion: no-preference)").matches;
+  const behavior = smooth ? "smooth" : "instant";
+  if (section) section.scrollIntoView({ behavior });
+  else window.scrollTo({ top: 0, left: 0, behavior });
+}
+
+function resumeTarget() {
+  const { lab, p } = recentLab();
+  return p.visited ? link(lab, next(p) ? p.lastRole : "debrief") : undefined;
+}
+
+function onProgress(listener: () => void) {
+  const stop = onWrite(listener);
+  window.addEventListener("storage", listener);
+  return () => {
+    stop();
+    window.removeEventListener("storage", listener);
+  };
+}
+
 export function App() {
   // This rechecks the hash after subscribing, so an early change is not lost.
   const hash = useSyncExternalStore(onHashChange, currentHash);
   const { heading, page } = resolve(hash);
+  const resume = useSyncExternalStore(onProgress, resumeTarget);
+  const home = ["#/", "#/how", "#/faq"].includes(hash);
+  const wasHome = useRef(false);
+  const main = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
-    const h = document.querySelector("h1");
-    if (h) {
-      h.tabIndex = -1;
-      h.focus({ preventScroll: true });
-    }
     document.title = heading + " · BreakLab";
-    window.scrollTo(0, 0);
-  }, [hash, heading]);
+    focusDestination(hash, wasHome.current && home);
+    wasHome.current = home;
+  }, [hash, heading, home]);
+  useEffect(() => {
+    if (!home || !("IntersectionObserver" in window)) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          entry.target.setAttribute("data-entered", "");
+          observer.unobserve(entry.target);
+        }
+      },
+      { rootMargin: "0px 0px -24px" },
+    );
+    main.current
+      ?.querySelectorAll("[data-reveal]:not([data-entered])")
+      .forEach((element) => observer.observe(element));
+    return () => observer.disconnect();
+  }, [home]);
   return (
     <>
-      <header className={s.header}>
-        <nav aria-label="Main">
-          <a className={s.logo} href="#/">
-            <FlaskConical />
-            BreakLab
-          </a>
-          <a href="#/" aria-current={hash === "#/" ? "page" : undefined}>
-            Labs
-          </a>
-          <a
-            href="#/contribute"
-            aria-current={hash === "#/contribute" ? "page" : undefined}
-          >
-            Contribute
-          </a>
-          <a href={repo}>
-            GitHub
-            <ArrowUpRight />
-          </a>
-        </nav>
-      </header>
-      <main key={hash}>{page}</main>
+      <Header
+        hash={hash}
+        current={currentSection(hash)}
+        onCurrentLink={() => focusDestination(hash, true)}
+        resume={resume}
+      />
+      <main
+        ref={main}
+        className={home ? s.home : s.page}
+        key={home ? "home" : hash}
+      >
+        {page}
+      </main>
       <footer>
-        BreakLab · JavaScript practice{" "}
+        <a href="#/">BreakLab</a>
+        <a href={repo + "/issues"}>Issues</a>
+        <a href={repo + "/blob/main/LICENSE"}>MIT license</a>
         <span>Progress stays in this browser</span>
       </footer>
     </>

@@ -1,6 +1,6 @@
 {
   "name": "breaklab",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -14,12 +14,18 @@
     "preview": "vite preview",
     "test": "vitest run",
     "report": "node src/tooling/cli.ts",
+    "compare-labs": "node src/tooling/compare-labs-cli.ts",
+    "new-lab": "node src/tooling/new-lab-cli.ts",
+    "check-policy": "node src/tooling/check-policy-cli.ts",
     "test:e2e": "playwright test",
+    "find-divergence": "node src/tooling/find-divergence-cli.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint ."
   },
   "dependencies": {
     "@codemirror/lang-javascript": "6.2.5",
+    "@fontsource-variable/inter": "6.0.1",
+    "@fontsource/great-vibes": "6.0.2",
     "@uiw/react-codemirror": "4.25.15",
     "lucide-react": "1.95.0",
     "quickjs-emscripten": "0.32.0",
